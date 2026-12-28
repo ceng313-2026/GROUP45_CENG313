@@ -1,3 +1,4 @@
+from pathlib import Path
 import pandas as pd
 from PIL import Image
 from tqdm import tqdm
@@ -200,6 +201,57 @@ def image_score(pred_masks, gt_masks):
     if len(gt_masks) == 0 or len(pred_masks) == 0:
         return 0.0      # yanlış alarm ya da kaçırma
     return oF1_score(pred_masks, gt_masks)
+
+
+def rle_encode(mask):
+    """
+    Kolon-öncelikli (Fortran) sırada, 1-indeksli start-length RLE kodlaması — yarışmanın
+    resmi formatı (bkz. yarışma sayfası 'Submission File': case_id,annotation / 2,"[123, 4]").
+    mask: (H, W) binary (0/1) dizi. Döndürür: [start1, length1, start2, length2, ...] (python list).
+    """
+    pixels = np.asarray(mask, dtype=np.uint8).T.flatten()   # .T → kolon-öncelikli sıra
+    pixels = np.concatenate([[0], pixels, [0]])
+    runs = np.where(pixels[1:] != pixels[:-1])[0] + 1       # 1-indeksli başlangıçlar
+    runs[1::2] -= runs[::2]                                 # bitiş → uzunluk
+    return runs.tolist()
+
+
+def write_submission(df, predict_fn, out_path="submissions/submission.csv"):
+    """
+    df: case_id ve path sütunlarını içeren DataFrame (örn. build_test_df çıktısı).
+    predict_fn(row) -> [(H, W) uint8 maske, ...] ([] = authentic); diğer baseline'larla
+    (SiftCopyMoveDetector, ELADetector) aynı arayüz.
+
+    Her görseldeki instance maskeleri tek bir maskede birleştirilip (OR) RLE ile kodlanır ve
+    yarışmanın istediği `case_id,annotation` formatında (authentic ya da "[start, len, ...]")
+    out_path'e yazılır. Döndürülen DataFrame, yazılan içerikle aynıdır.
+    """
+    rows = []
+    for row in tqdm(df.itertuples(index=False), total=len(df)):
+        masks = predict_fn(row)
+        if len(masks) == 0:
+            annotation = "authentic"
+        else:
+            merged = np.zeros_like(masks[0], dtype=np.uint8)
+            for m in masks:
+                merged |= m.astype(np.uint8)
+            annotation = str(rle_encode(merged))
+        rows.append({"case_id": row.case_id, "annotation": annotation})
+
+    out = pd.DataFrame(rows)
+    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+    out.to_csv(out_path, index=False)
+    return out
+
+
+def compare_models(results: dict) -> pd.DataFrame:
+    """
+    {'all_authentic': 0.62, 'sift_ransac': 0.71, 'unet': 0.85, 'ela': 0.74} gibi bir
+    sözlüğü, oF1'e göre azalan sırada bir karşılaştırma tablosuna çevirir.
+    """
+    return (pd.DataFrame(results.items(), columns=["model", "oF1"])
+              .sort_values("oF1", ascending=False)
+              .reset_index(drop=True))
 
 
 def evaluate_df(df, predict_fn, return_per_image=False):
