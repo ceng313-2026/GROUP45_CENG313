@@ -1,5 +1,7 @@
 import cv2
+import io
 import numpy as np
+import pandas as pd
 from PIL import Image
 import segmentation_models_pytorch as smp
 import os
@@ -104,6 +106,77 @@ class SiftCopyMoveDetector:
             return [m]
         n, lab = cv2.connectedComponents(m)
         return [(lab == c).astype(np.uint8) for c in range(1, n)]
+
+"""Error Level Analysis (ELA) ile copy-move tespiti."""
+class ELADetector:
+    """
+    Görseli belirli bir JPEG kalitesinde yeniden sıkıştırıp farkını alır; kopyala-yapıştır
+    yapılan bölgeler farklı bir sıkıştırma geçmişine sahip olduğu için farkta belirgin çıkar.
+
+    Kullanım: det = ELADetector(); masks = det(row)
+    Dönüş: orijinal çözünürlükte (H, W) uint8 maske listesi ([] = authentic).
+    Arayüz SiftCopyMoveDetector ile aynıdır, evaluate_df ile doğrudan kullanılabilir.
+    """
+
+    def __init__(self, quality=90, thr=15, min_area_frac=0.002,
+                 max_instances=3, close_radius=5):
+        self.quality = quality              # yeniden sıkıştırma kalitesi (düşük = daha güçlü sinyal, daha gürültülü)
+        self.thr = thr                      # ELA artığı eşiği (0-255 skala)
+        self.min_area_frac = min_area_frac  # bu oranın altındaki bileşenler gürültü sayılır
+        self.max_instances = max_instances
+        self.close_radius = close_radius    # morfolojik kapama yarıçapı (küçük delikleri doldurur)
+
+    def __call__(self, row):
+        img = np.array(Image.open(row.path).convert("RGB"))
+        return self.predict(img)
+
+    def predict(self, img_rgb):
+        residual = self._ela_residual(img_rgb)
+        binary = (residual >= self.thr).astype(np.uint8)
+
+        kernel = cv2.getStructuringElement(
+            cv2.MORPH_ELLIPSE, (2 * self.close_radius + 1,) * 2)
+        binary = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel)
+
+        n, lab, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
+        min_area = self.min_area_frac * binary.size
+        comps = [(stats[c, cv2.CC_STAT_AREA], lab == c) for c in range(1, n)
+                 if stats[c, cv2.CC_STAT_AREA] >= min_area]
+        comps.sort(key=lambda t: -t[0])
+        return [m.astype(np.uint8) for _, m in comps[:self.max_instances]]
+
+    def _ela_residual(self, img_rgb):
+        """Görseli quality'de JPEG olarak belleğe yeniden sıkıştırıp piksel farkının
+        kanallar arası maksimumunu (0-255, uint8) döndürür."""
+        buf = io.BytesIO()
+        Image.fromarray(img_rgb).save(buf, "JPEG", quality=self.quality)
+        buf.seek(0)
+        recompressed = np.array(Image.open(buf).convert("RGB"))
+        diff = np.abs(img_rgb.astype(np.int16) - recompressed.astype(np.int16))
+        return diff.max(axis=2).astype(np.uint8)
+
+
+def tune_ela_params(df, qualities=(70, 80, 90), thresholds=(10, 15, 20, 30), **detector_kwargs):
+    """
+    df (ör. val_df) üzerinde küçük bir grid search yapar; her (quality, thr) ikilisi için
+    ELADetector'ü evaluate_df ile puanlar ve en iyi ikiliyi döndürür.
+
+    Döndürür: (best_quality, best_thr, best_score, results_df)
+    results_df, denenen her kombinasyonun skorunu içerir (en iyiden en kötüye sıralı).
+    """
+    from .utils import evaluate_df
+
+    rows = []
+    for q in qualities:
+        for t in thresholds:
+            det = ELADetector(quality=q, thr=t, **detector_kwargs)
+            score = evaluate_df(df, det)
+            rows.append({"quality": q, "thr": t, "score": score})
+
+    results = pd.DataFrame(rows).sort_values("score", ascending=False).reset_index(drop=True)
+    best = results.iloc[0]
+    return int(best["quality"]), float(best["thr"]), float(best["score"]), results
+
 
 """Baseline 2: U-net"""
 def build_unet(encoder="resnet34", pretrained=True):
