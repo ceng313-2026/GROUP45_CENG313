@@ -34,6 +34,15 @@ def build_train_df():
                      "mask_path": str(TRAIN_MASK / f"{p.stem}.npy")})
     return pd.DataFrame(rows)
 
+def build_test_df():
+    """Test görselleri için case_id/path DataFrame'i (build_train_df ile aynı case_id biçimi;
+    label/mask_path yok çünkü test etiketleri gizli)."""
+    rows = []
+    for p in sorted(TEST_IMG.glob("*")):
+        rows.append({"case_id": p.stem, "path": str(p)})
+    return pd.DataFrame(rows)
+
+
 def load_mask(path):
     return np.load(path)        # (N, H, W)
 
