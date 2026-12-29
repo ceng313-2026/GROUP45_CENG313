@@ -12,6 +12,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from .data import ForgeryDataset, gt_instances
 from .utils import image_score
+from scipy.fft import dctn
+from scipy.spatial import cKDTree
 
 """Baseline 0: Trivial Model"""
 def predict_all_authentic(df):
@@ -177,6 +179,238 @@ def tune_ela_params(df, qualities=(70, 80, 90), thresholds=(10, 15, 20, 30), **d
     best = results.iloc[0]
     return int(best["quality"]), float(best["thr"]), float(best["score"]), results
 
+class DCTCopyMoveDetector:
+    """
+    DCT tabanlı copy-move forgery detector.
+
+    Kullanım: det = DCTCopyMoveDetector(); masks = det(row)
+    Dönüş: Orijinal çözünürlükte uint8 maske listesi ([] = authentic).
+    """
+
+    def __init__(self, block_size=16, stride=8, low_freq=5,
+                 max_side=512, neighbors=24, min_dist=32,
+                 distance_threshold=0.18, displacement_tol=8,
+                 min_matches=5, min_area_frac=0.001,
+                 max_instances=3, close_size=17):
+
+        self.block_size = block_size
+        self.stride = stride
+        self.low_freq = low_freq
+        self.max_side = max_side
+        self.neighbors = neighbors
+        self.min_dist = min_dist
+        self.distance_threshold = distance_threshold
+        self.displacement_tol = displacement_tol
+        self.min_matches = min_matches
+        self.min_area_frac = min_area_frac
+        self.max_instances = max_instances
+        self.close_size = close_size
+
+    def __call__(self, row):
+        img = np.array(Image.open(row.path).convert("RGB"))
+        return self.predict(img)
+
+    def predict(self, img_rgb):
+        h, w = img_rgb.shape[:2]
+
+        # Büyük görselleri küçült
+        scale = min(1.0, self.max_side / max(h, w))
+
+        if scale < 1.0:
+            small = cv2.resize(
+                img_rgb,
+                (max(1, int(w * scale)), max(1, int(h * scale))),
+                interpolation=cv2.INTER_AREA
+            )
+        else:
+            small = img_rgb
+
+        gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
+        sh, sw = gray.shape
+        b = self.block_size
+
+        if min(sh, sw) < b:
+            return []
+
+        # Örtüşen blokları çıkar
+        windows = np.lib.stride_tricks.sliding_window_view(
+            gray, (b, b)
+        )
+        windows = windows[::self.stride, ::self.stride]
+        gh, gw = windows.shape[:2]
+
+        patches = np.asarray(
+            windows, dtype=np.float32
+        ).reshape(-1, b, b)
+
+        # Blokları normalize et
+        patches -= patches.mean(axis=(1, 2), keepdims=True)
+        patches /= np.maximum(
+            patches.std(axis=(1, 2), keepdims=True), 1.0
+        )
+
+        # Her bloğa 2D DCT uygula
+        coeffs = dctn(
+            patches, axes=(-2, -1), norm="ortho"
+        )
+
+        # Düşük frekans katsayılarını özellik olarak kullan
+        features = coeffs[:, :self.low_freq, :self.low_freq]
+        features = features.reshape(len(patches), -1)[:, 1:]
+
+        # Özellik vektörlerini normalize et
+        norms = np.linalg.norm(features, axis=1)
+        valid = norms > 1e-6
+
+        features = features[valid] / norms[valid, None]
+
+        coords = np.stack(
+            np.indices((gh, gw)), axis=-1
+        ).reshape(-1, 2)
+
+        coords = coords[valid] * self.stride
+
+        if len(features) < 2:
+            return []
+
+        # Benzer blokları KD-tree ile bul
+        tree = cKDTree(features)
+
+        k = min(self.neighbors + 1, len(features))
+        distances, indices = tree.query(
+            features, k=k, workers=-1
+        )
+
+        groups = {}
+
+        for i in range(len(features)):
+            yi, xi = coords[i]
+
+            for dist, j in zip(
+                np.atleast_1d(distances[i]),
+                np.atleast_1d(indices[i])
+            ):
+                j = int(j)
+
+                if j == i or not np.isfinite(dist):
+                    continue
+
+                if dist > self.distance_threshold:
+                    continue
+
+                yj, xj = coords[j]
+                dx = int(xj - xi)
+                dy = int(yj - yi)
+
+                # Birbirine yakın blokları ele
+                if dx * dx + dy * dy < self.min_dist ** 2:
+                    continue
+
+                # Ters eşleşmeleri aynı grupta topla
+                if dx < 0 or (dx == 0 and dy < 0):
+                    dx, dy = -dx, -dy
+                    pair = (j, i)
+                else:
+                    pair = (i, j)
+
+                key = (
+                    int(round(dx / self.displacement_tol)),
+                    int(round(dy / self.displacement_tol))
+                )
+
+                groups.setdefault(key, set()).add(pair)
+                break
+
+        # Eşleşen bloklardan maske üret
+        found = []
+
+        for pairs in groups.values():
+            if len(pairs) < self.min_matches:
+                continue
+
+            mask = np.zeros((sh, sw), dtype=np.uint8)
+
+            for i, j in pairs:
+                for idx in (i, j):
+                    y, x = coords[idx]
+
+                    cv2.rectangle(
+                        mask,
+                        (int(x), int(y)),
+                        (int(x) + b - 1, int(y) + b - 1),
+                        1, -1
+                    )
+
+            # Küçük boşlukları doldur
+            close_size = max(3, int(self.close_size) | 1)
+
+            kernel = cv2.getStructuringElement(
+                cv2.MORPH_ELLIPSE,
+                (close_size, close_size)
+            )
+
+            mask = cv2.morphologyEx(
+                mask, cv2.MORPH_CLOSE, kernel
+            )
+
+            if mask.sum() >= self.min_area_frac * sh * sw:
+                found.append((int(mask.sum()), mask))
+
+        # En büyük bölgeleri seç
+        found.sort(key=lambda item: item[0], reverse=True)
+
+        return [
+            cv2.resize(
+                mask, (w, h),
+                interpolation=cv2.INTER_NEAREST
+            )
+            for _, mask in found[:self.max_instances]
+        ]
+
+
+def tune_dct_params(df, thresholds=(0.14, 0.18, 0.22),
+                    min_matches_values=(4, 6),
+                    **detector_kwargs):
+    """
+    DCT detector için eşik ve minimum eşleşme sayısını optimize eder.
+
+    Döndürür:
+        best_params, best_score, results_df
+    """
+
+    from .utils import evaluate_df
+
+    rows = []
+
+    for threshold in thresholds:
+        for min_matches in min_matches_values:
+
+            detector = DCTCopyMoveDetector(
+                distance_threshold=threshold,
+                min_matches=min_matches,
+                **detector_kwargs
+            )
+
+            score = evaluate_df(df, detector)
+
+            rows.append({
+                "distance_threshold": threshold,
+                "min_matches": min_matches,
+                "score": score
+            })
+
+    results = pd.DataFrame(rows).sort_values(
+        "score", ascending=False
+    ).reset_index(drop=True)
+
+    best = results.iloc[0]
+
+    best_params = {
+        "distance_threshold": float(best["distance_threshold"]),
+        "min_matches": int(best["min_matches"])
+    }
+
+    return best_params, float(best["score"]), results
 
 """Baseline 2: U-net"""
 def build_unet(encoder="resnet34", pretrained=True):
