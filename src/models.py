@@ -368,49 +368,81 @@ class DCTCopyMoveDetector:
         ]
 
 
-def tune_dct_params(df, thresholds=(0.14, 0.18, 0.22),
-                    min_matches_values=(4, 6),
-                    **detector_kwargs):
+def tune_dct_params(df, **detector_kwargs):
     """
-    DCT detector için eşik ve minimum eşleşme sayısını optimize eder.
-
-    Döndürür:
-        best_params, best_score, results_df
+    DCT parametrelerini iki aşamada optimize eder.
+    İlk aşamada eşikler, ikinci aşamada blok ayarları denenir.
     """
 
+    from itertools import product
     from .utils import evaluate_df
 
-    rows = []
+    results = []
 
-    for threshold in thresholds:
-        for min_matches in min_matches_values:
+    # Aşama 1: Eşikleri optimize et
+    for threshold, matches in product(
+        (0.08, 0.10, 0.12, 0.14, 0.16),
+        (6, 8, 10, 12)
+    ):
+        params = {
+            "distance_threshold": threshold,
+            "min_matches": matches,
+            "block_size": 16,
+            "stride": 8,
+            "displacement_tol": 8,
+            **detector_kwargs
+        }
 
-            detector = DCTCopyMoveDetector(
-                distance_threshold=threshold,
-                min_matches=min_matches,
+        score = evaluate_df(df, DCTCopyMoveDetector(**params))
+        results.append({**params, "score": score})
+
+    # En iyi iki eşik kombinasyonunu al
+    stage1 = pd.DataFrame(results).sort_values(
+        "score", ascending=False
+    ).head(2)
+
+    # Aşama 2: Blok ayarlarını optimize et
+    for _, candidate in stage1.iterrows():
+        for block, stride, tolerance in product(
+            (8, 16, 24),
+            (4, 8, 12),
+            (4, 8, 12)
+        ):
+            params = {
+                "distance_threshold": float(
+                    candidate["distance_threshold"]
+                ),
+                "min_matches": int(candidate["min_matches"]),
+                "block_size": block,
+                "stride": stride,
+                "displacement_tol": tolerance,
                 **detector_kwargs
+            }
+
+            score = evaluate_df(
+                df, DCTCopyMoveDetector(**params)
             )
+            results.append({**params, "score": score})
 
-            score = evaluate_df(df, detector)
-
-            rows.append({
-                "distance_threshold": threshold,
-                "min_matches": min_matches,
-                "score": score
-            })
-
-    results = pd.DataFrame(rows).sort_values(
+    results_df = pd.DataFrame(results).sort_values(
         "score", ascending=False
     ).reset_index(drop=True)
 
-    best = results.iloc[0]
+    best = results_df.iloc[0]
 
     best_params = {
-        "distance_threshold": float(best["distance_threshold"]),
-        "min_matches": int(best["min_matches"])
+        key: best[key].item()
+        for key in (
+            "distance_threshold",
+            "min_matches",
+            "block_size",
+            "stride",
+            "displacement_tol"
+        )
     }
 
-    return best_params, float(best["score"]), results
+    return best_params, float(best["score"]), results_df
+
 
 """Baseline 2: U-net"""
 def build_unet(encoder="resnet34", pretrained=True):
