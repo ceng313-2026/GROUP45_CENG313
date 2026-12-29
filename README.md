@@ -84,7 +84,7 @@ method.
 
 ## Repository Structure
 
-​```
+```text
 GROUP45_CENG313/
 ├── README.md
 ├── requirements.txt
@@ -93,16 +93,16 @@ GROUP45_CENG313/
 ├── assignment2_solution.ipynb
 ├── src/
 │   ├── __init__.py
-│   ├── data.py       # Data loading and preprocessing
-│   ├── models.py     # Detection models and ensemble
-│   └── utils.py      # Metrics, visualization and submission
+│   ├── data.py
+│   ├── models.py
+│   └── utils.py
 ├── tests/
 │   ├── test_metrics.py
 │   └── test_postprocess.py
-├── data/             # Not committed
+├── data/
 └── submissions/
     └── submission.csv
-​```
+```
 
 ## How to Download the Data
 
