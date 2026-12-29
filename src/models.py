@@ -650,3 +650,21 @@ def evaluate_ensemble(df, model, sift_detector, **unet_params):
     return results.sort_values(
         "score", ascending=False
     ).reset_index(drop=True)
+
+
+def predict_ensemble(row, model, sift_detector, **unet_params):
+    sift_masks = sift_detector(row)
+
+    # SIFT tahmin ürettiyse doğrudan kullan
+    if sift_masks:
+        return sift_masks
+
+    # Aksi durumda U-Net tahminini kullan
+    sample_df = pd.DataFrame([row._asdict()])
+
+    probs, sizes = predict_probs(model, sample_df)
+    h, w = map(int, sizes[0])
+
+    return probs_to_instances(
+        probs[0], h, w, **unet_params
+    )
