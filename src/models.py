@@ -580,3 +580,73 @@ def score_probs(df, probs, sizes, idx=None, gt_cache=None, return_per_image=Fals
         scores.append(image_score(pred, gt))
     mean = float(np.mean(scores))
     return (mean, np.array(scores)) if return_per_image else mean
+
+
+"""SIFT + U-Net Ensemble"""
+
+def combine_masks(sift_masks, unet_masks, strategy):
+    if strategy == "sift_priority":
+        return sift_masks if sift_masks else unet_masks
+
+    if strategy == "union":
+        if not sift_masks:
+            return unet_masks
+        if not unet_masks:
+            return sift_masks
+
+        mask = np.maximum.reduce(sift_masks + unet_masks)
+        return [mask.astype(np.uint8)]
+
+    if strategy == "intersection":
+        if not sift_masks or not unet_masks:
+            return []
+
+        mask = np.minimum(
+            np.maximum.reduce(sift_masks),
+            np.maximum.reduce(unet_masks)
+        )
+        return [mask.astype(np.uint8)] if mask.any() else []
+
+    raise ValueError(f"Unknown strategy: {strategy}")
+
+
+def evaluate_ensemble(df, model, sift_detector, **unet_params):
+    strategies = ["sift_priority", "union", "intersection"]
+
+    scores = {
+        name: []
+        for name in ["baseline", "sift", "unet"] + strategies
+    }
+
+    probs, sizes = predict_probs(model, df)
+
+    for i, row in enumerate(tqdm(
+        df.itertuples(index=False), total=len(df)
+    )):
+        gt = gt_instances(row)
+
+        sift_masks = sift_detector(row)
+
+        h, w = map(int, sizes[i])
+        unet_masks = probs_to_instances(
+            probs[i], h, w, **unet_params
+        )
+
+        scores["baseline"].append(image_score([], gt))
+        scores["sift"].append(image_score(sift_masks, gt))
+        scores["unet"].append(image_score(unet_masks, gt))
+
+        for strategy in strategies:
+            masks = combine_masks(
+                sift_masks, unet_masks, strategy
+            )
+            scores[strategy].append(image_score(masks, gt))
+
+    results = pd.DataFrame([
+        {"method": name, "score": np.mean(values)}
+        for name, values in scores.items()
+    ])
+
+    return results.sort_values(
+        "score", ascending=False
+    ).reset_index(drop=True)
