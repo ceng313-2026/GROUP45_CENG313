@@ -16,39 +16,93 @@ CENG313 – Introduction to Data Science
 
 The task is to detect and segment **copy-move forgeries** in biomedical research images. For each image the model must either predict *authentic* or output one binary mask per forged region (instance). The competition metric is **instance-level F1 (oF1)**, averaged over images. A false alarm on an authentic image or a missed forgery both score 0 for that image.
 
-## Current Scores
+## Results
 
 `Competition closed — evaluated on a held-out split.`
 
-| Method | oF1 (validation, held-out half) | Authentic | Forged |
-|---|---|---|---|
-| Baseline 0: all authentic | 0.464 | 1.000 | 0.000 |
-| Baseline 1: SIFT + RANSAC | 0.542 | 0.971 | 0.172 |
-| Baseline 2: U-Net (ResNet34) | 0.528 | 0.975 | 0.142 |
+### Assignment 1 – Baseline Methods
 
-Scores are computed with our implementation of the competition metric on ≈513 validation images that were **not** used for hyperparameter tuning. Differences of about 0.03 are within noise at this sample size.
+| Method | Validation oF1 |
+|---|---:|
+| All-Authentic Baseline | 0.464 |
+| SIFT + RANSAC | 0.542 |
+| U-Net (ResNet34) | 0.528 |
 
+### Assignment 2 – Final Model Comparison
+
+| Method | Validation oF1 |
+|---|---:|
+| **SIFT + U-Net Ensemble** | **0.5633** |
+| SIFT + RANSAC | 0.5424 |
+| U-Net (ResNet34) | 0.5137 |
+| All-Authentic Baseline | 0.4639 |
+| Error Level Analysis (ELA) | 0.4639 |
+| DCT Block Matching | 0.4376 |
+
+All methods in the final comparison were evaluated on
+the same held-out validation subset.
+
+The selected ensemble achieved a relative improvement
+of 21.42% over the all-authentic baseline and 3.85%
+over SIFT + RANSAC.
+
+The Assignment 1 and Assignment 2 U-Net scores differ
+between evaluation runs. The final comparison uses
+the scores measured during Assignment 2.
+
+## Assignment 2 – Methods
+
+### Error Level Analysis (ELA)
+
+ELA was evaluated as a compression-based forgery
+detection method. Despite parameter optimization,
+it did not outperform the all-authentic baseline.
+
+### DCT Block Matching
+
+DCT-based block matching was evaluated for detecting
+duplicated image regions. A total of 74 parameter
+combinations were tested. The method failed to
+outperform the baseline.
+
+### SIFT + U-Net Ensemble
+
+Three ensemble strategies were evaluated:
+
+- **SIFT Priority:** Uses SIFT predictions when available
+  and falls back to U-Net otherwise.
+- **Union:** Combines regions detected by both methods.
+- **Intersection:** Retains only overlapping regions.
+
+SIFT Priority was selected based on the optimization
+results and achieved 0.5633 oF1 on the held-out
+validation subset.
+
+This strategy was selected as the final prediction
+method.
 
 
 ## Repository Structure
 
-```
+​```
 GROUP45_CENG313/
 ├── README.md
 ├── requirements.txt
-├── .gitignore                         
+├── .gitignore
 ├── assignment1_eda_baseline.ipynb
+├── assignment2_solution.ipynb
 ├── src/
 │   ├── __init__.py
-│   ├── data.py                        # data loading, dataset class, preprocessing
-│   ├── models.py                      # SIFT detector, U-Net, training, evaluation
-│   └── utils.py                       # plotting, metric helpers
-├── tests/                             # test methods for evaluation control
-│   ├── test_metrics.py                
-|   └── test_postprocess.py
-├── data/                              # not committed (Kaggle rules + size)
-└── submissions/                       # summary table and score screenshots
-```
+│   ├── data.py       # Data loading and preprocessing
+│   ├── models.py     # Detection models and ensemble
+│   └── utils.py      # Metrics, visualization and submission
+├── tests/
+│   ├── test_metrics.py
+│   └── test_postprocess.py
+├── data/             # Not committed
+└── submissions/
+    └── submission.csv
+​```
 
 ## How to Download the Data
 
@@ -71,12 +125,49 @@ unzip -q data/*.zip -d data
 
 ### Google Colab
 
-1. Open `assignment1_eda_baseline.ipynb` in Colab.
-2. Add the Kaggle token under **Secrets** as `KAGGLE_API_TOKEN` and enable notebook access.
-3. Select a GPU runtime (**Runtime → Change runtime type → GPU**). U-Net training takes about 40 minutes on a GPU and is impractically slow on CPU.
-4. **Runtime → Run all.** The first cells clone this repository, install `requirements.txt` and download the data.
+1. Open the desired notebook in Google Colab:
+   - `assignment1_eda_baseline.ipynb`: EDA and baseline models.
+   - `assignment2_solution.ipynb`: Additional experiments
+     and the final ensemble model.
+2. Add your Kaggle API token as a Colab secret named
+   `KAGGLE_API_TOKEN` and enable notebook access.
+3. Select a GPU runtime (Runtime → Change runtime type → GPU).
+4. Run the setup, dependency installation and data
+   download cells.
+5. Run the desired experiment and evaluation cells.
+
+### Pretrained Model Weights
+
+The trained U-Net ResNet34 weights are available on the
+repository's [Releases](https://github.com/ceng313-2026/GROUP45_CENG313/releases)
+page.
+
+Assignment 2 automatically downloads the required weights.
+Retraining the U-Net model is not necessary.
+
+### Reproducibility
+
+Previously optimized parameters can be reused without
+repeating computationally expensive optimization steps.
+The original optimization results are preserved in the
+notebook outputs.
+
+GPU acceleration is recommended for U-Net inference.
+SIFT, ELA and DCT-based methods run on the CPU.
 
 
-Note: If GPU time is not available, download the trained weights (`unet_resnet34.pth`) from the repository's **Releases** page. Upload the file to Colab and switch the `CKPT` path in section 4.3 as the comment in the notebook describes. The training cell is then skipped. The loss curve cell only works if training was run in the same session.
+## Submission
 
-Last version of the notebook can be viewed through GitHub.
+The final SIFT Priority ensemble was used to generate
+predictions in the competition's required RLE format.
+
+The generated submission file is available at:
+
+[submissions/submission.csv](submissions/submission.csv)
+
+The publicly available sample test set contains one image.
+The submission file therefore contains one prediction.
+
+No official Kaggle test score was obtained. The reported
+final model performance of 0.5633 oF1 is based on the
+held-out validation subset.
