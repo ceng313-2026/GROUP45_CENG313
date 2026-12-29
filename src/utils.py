@@ -265,3 +265,55 @@ def evaluate_df(df, predict_fn, return_per_image=False):
         scores.append(image_score(predict_fn(row), gt_instances(row)))
     mean = float(np.mean(scores))
     return (mean, np.array(scores)) if return_per_image else mean
+
+def visualize_ensemble(df, model, sift_detector, strategy,
+                       random_state=42, **unet_params):
+    import matplotlib.pyplot as plt
+    from PIL import Image
+    from .models import predict_probs, probs_to_instances, combine_masks
+    from .data import gt_instances
+
+    sample = df[df.label == 1].sample(
+        n=1, random_state=random_state
+    ).reset_index(drop=True)
+
+    row = sample.iloc[0]
+    img = np.array(Image.open(row.path).convert("RGB"))
+
+    gt = gt_instances(row)
+    sift = sift_detector(row)
+
+    probs, sizes = predict_probs(model, sample)
+    h, w = map(int, sizes[0])
+    unet = probs_to_instances(probs[0], h, w, **unet_params)
+
+    ensemble = combine_masks(sift, unet, strategy)
+
+    def mask_union(masks):
+        return np.maximum.reduce(masks) if masks else np.zeros(img.shape[:2])
+
+    images = [img] + [
+        mask_union(m) for m in [gt, sift, unet, ensemble]
+    ]
+
+    titles = [
+        "Original Image", "Ground Truth",
+        "SIFT Prediction", "U-Net Prediction",
+        "Ensemble Prediction"
+    ]
+
+    fig, axes = plt.subplots(1, 5, figsize=(22, 5))
+
+    for i, ax in enumerate(axes):
+        ax.imshow(images[i], cmap=None if i == 0 else "gray",
+                  vmin=0, vmax=1)
+        ax.set_title(titles[i])
+        ax.axis("off")
+
+    plt.tight_layout()
+    plt.show()
+
+    for name, masks in zip(
+        ["SIFT", "U-Net", "Ensemble"], [sift, unet, ensemble]
+    ):
+        print(f"{name} oF1: {image_score(masks, gt):.4f}")
