@@ -317,3 +317,61 @@ def visualize_ensemble(df, model, sift_detector, strategy,
         ["SIFT", "U-Net", "Ensemble"], [sift, unet, ensemble]
     ):
         print(f"{name} oF1: {image_score(masks, gt):.4f}")
+
+
+def visualize_final_results(ensemble_val_results, ela_score,
+                            dct_score, ensemble_score):
+    import pandas as pd
+    import matplotlib.pyplot as plt
+    from IPython.display import display
+
+    scores = ensemble_val_results.set_index("method")["score"]
+
+    # Performans karşılaştırma tablosu
+    results = pd.DataFrame({
+        "Method": [
+            "All-Authentic Baseline",
+            "SIFT + RANSAC",
+            "U-Net ResNet34",
+            "ELA",
+            "DCT Block Matching",
+            "SIFT + U-Net Ensemble"
+        ],
+        "oF1": [
+            scores["baseline"],
+            scores["sift"],
+            scores["unet"],
+            ela_score,
+            dct_score,
+            ensemble_score
+        ]
+    }).sort_values("oF1", ascending=False).reset_index(drop=True)
+
+    display(results.round(4))
+
+    # Performans karşılaştırma grafiği
+    colors = [
+        "seagreen" if method == "SIFT + U-Net Ensemble"
+        else "steelblue"
+        for method in results["Method"]
+    ]
+
+    plt.figure(figsize=(10, 5))
+    bars = plt.barh(results["Method"], results["oF1"], color=colors)
+
+    plt.bar_label(bars, fmt="%.4f", padding=4)
+    plt.gca().invert_yaxis()
+
+    plt.axvline(
+        scores["baseline"], color="red",
+        linestyle="--", label="Baseline"
+    )
+
+    plt.xlabel("oF1 Score")
+    plt.title("Model Performance Comparison")
+    plt.xlim(0, 1)
+    plt.legend()
+    plt.tight_layout()
+    plt.show()
+
+    return results
